@@ -71,16 +71,15 @@ describe('PlayersHandler', () => {
             expect(handler.playersList[0].faction).toBe(5);
         });
 
-        // @suspect 2026-04-18 PLAY-1 (issue #65): hostile player in unknown zone does not trigger alert because zonesDatabase falls back to 'safe' for missing zones, and isPlayerThreat returns false for 'safe'.
-        test('synthetic hostile in unknown zone: alert should fire but does not', () => {
-            zonesDatabase.getPvpType.mockReturnValue('safe');
-            window.currentMapId = 'UNMAPPED_AVALON_HIDEOUT';
+        // Dungeon instances have no entry in zones.json; a PK in there must still alert.
+        test('synthetic: hostile in an unmapped zone plays sound, passive does not', () => {
+            zonesDatabase.getPvpType.mockReturnValue('unknown');
             const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
 
-            handler.handleNewPlayerEvent(1, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
-
-            expect(handler.getSize()).toBe(1);
+            handler.handleNewPlayerEvent(1, {1: 'Passive', 53: 0});
             expect(playSpy).not.toHaveBeenCalled();
+            handler.handleNewPlayerEvent(2, {1: 'Hostile', 53: 255});
+            expect(playSpy).toHaveBeenCalledTimes(1);
         });
 
         // @verified 2026-04-18: duplicate id does not add second entity to list.
@@ -111,14 +110,25 @@ describe('PlayersHandler', () => {
             expect(result).toBe(2);
         });
 
-        // @verified 2026-04-18: when list is at max capacity, new spawn is silently dropped.
-        test('synthetic: list at maxPlayers capacity prevents insertion', () => {
+        test('synthetic: a PK arriving after the list is full still alerts and is listed', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
             settingsSync.getNumber.mockImplementation((k, d) => k === 'settingMaxPlayersDisplay' ? 2 : d);
-            handler.handleNewPlayerEvent(1, {1: 'A', 8: '', 53: 0, 51: null, 40: [], 43: []});
-            handler.handleNewPlayerEvent(2, {1: 'B', 8: '', 53: 0, 51: null, 40: [], 43: []});
-            handler.handleNewPlayerEvent(3, {1: 'C', 8: '', 53: 0, 51: null, 40: [], 43: []});
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+            handler.handleNewPlayerEvent(1, {1: 'A', 53: 0});
+            handler.handleNewPlayerEvent(2, {1: 'B', 53: 0});
+            handler.handleNewPlayerEvent(3, {1: 'PK', 53: 255});
 
-            expect(handler.getSize()).toBe(2);
+            expect(playSpy).toHaveBeenCalledTimes(1);
+            expect(handler.getFilteredPlayers().map(p => p.id)).toEqual([3, 1]);
+        });
+
+        test('synthetic: a repeated spawn that is now hostile alerts', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+            handler.handleNewPlayerEvent(1, {1: 'A', 53: 0});
+            handler.handleNewPlayerEvent(1, {1: 'A', 53: 255});
+
+            expect(playSpy).toHaveBeenCalledTimes(1);
         });
 
         // @verified 2026-04-18: passive player in safe zone does not trigger audio.
@@ -215,15 +225,14 @@ describe('PlayersHandler', () => {
             expect(playSpy).toHaveBeenCalled();
         });
 
-        // @verified 2026-04-18: alert gate requires mapId to be truthy; null mapId blocks both flash and sound.
-        test('synthetic: missing mapId suppresses alert even in red zone', () => {
-            zonesDatabase.getPvpType.mockReturnValue('red');
-            window.currentMapId = null;
+        test('synthetic: hostile alerts even before the map is known', () => {
+            zonesDatabase.getPvpType.mockReturnValue('unknown');
+            window.currentMapId = undefined;
             const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
 
-            handler.handleNewPlayerEvent(1, {1: 'Hostile', 8: '', 53: 255, 51: null, 40: [], 43: []});
+            handler.handleNewPlayerEvent(1, {1: 'Hostile', 53: 255});
 
-            expect(playSpy).not.toHaveBeenCalled();
+            expect(playSpy).toHaveBeenCalledTimes(1);
         });
 
         // @verified 2026-04-18: when both settingFlash and settingSound are false, no DOM flash element is created and no audio fires.
@@ -253,9 +262,9 @@ describe('PlayersHandler', () => {
     });
 
     // ---------------------------------------------------------------------------
-    // updatePlayerFaction (event 363)
+    // updatePlayerFaction (event 364)
     // ---------------------------------------------------------------------------
-    describe('updatePlayerFaction (event 363)', () => {
+    describe('updatePlayerFaction (event 364)', () => {
         // @verified 2026-04-18: pcap faction-change event has newFaction=5 for all 3 observed messages.
         test('pcap-derived faction-change: faction stored on known player', async () => {
             const fx = await loadFixture('players', 'faction-change');
@@ -270,10 +279,36 @@ describe('PlayersHandler', () => {
             expect(player.faction).toBe(newFaction);
         });
 
-        // @verified 2026-04-18: unknown id is a no-op; no exception, no entity created.
-        test('synthetic: unknown id is no-op', () => {
-            expect(() => handler.updatePlayerFaction(9999, 255)).not.toThrow();
-            expect(handler.getSize()).toBe(0);
+        test('synthetic: untracked id turning hostile alerts, our own flag change does not', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            window.localPlayerId = 7;
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+
+            handler.updatePlayerFaction(7, 255);
+            handler.updatePlayerFaction(8, 5);
+            expect(playSpy).not.toHaveBeenCalled();
+            handler.updatePlayerFaction(9, 255);
+            expect(playSpy).toHaveBeenCalledTimes(1);
+            window.localPlayerId = undefined;
+        });
+
+        test('synthetic: hostile, passive, hostile again alerts twice', () => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+            handler.handleNewPlayerEvent(1, {1: 'A', 53: 255});
+            handler.updatePlayerFaction(1, 0);
+            handler.updatePlayerFaction(1, 255);
+
+            expect(playSpy).toHaveBeenCalledTimes(2);
+        });
+
+        test('synthetic: a moving player survives the stale cleanup', () => {
+            handler.handleNewPlayerEvent(1, {1: 'A', 53: 0});
+            handler.playersList[0].lastUpdateTime = 0;
+            handler.handleThreatMovement(1);
+            handler.cleanupStaleEntities();
+
+            expect(handler.getSize()).toBe(1);
         });
 
         // @updated 2026-09-11: moved from 'red' to 'yellow' — red zones now alert on
@@ -341,9 +376,9 @@ describe('PlayersHandler', () => {
     });
 
     // ---------------------------------------------------------------------------
-    // handleMountedPlayerEvent (event 211)
+    // handleMountedPlayerEvent (event 210)
     // ---------------------------------------------------------------------------
-    describe('handleMountedPlayerEvent (event 211)', () => {
+    describe('handleMountedPlayerEvent (event 210)', () => {
         // @verified 2026-04-18: pcap message with param11=true (boolean) sets mounted=true.
         test('pcap-derived mounted: param11=true sets player mounted', async () => {
             const fx = await loadFixture('players', 'mounted');

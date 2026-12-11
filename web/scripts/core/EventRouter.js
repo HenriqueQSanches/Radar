@@ -242,6 +242,7 @@ function handleJoinResponse(Parameters, clearHandlersCallback) {
     if (typeof Parameters[58] === 'string') {
         window.localPlayerGuild = Parameters[58];
     }
+    window.localPlayerId = Parameters[0];
     if (typeof Parameters[2] === 'string') {
         window.localPlayerNickname = Parameters[2];
     }

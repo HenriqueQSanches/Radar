@@ -54,7 +54,7 @@ describe('ZonesDatabase mist overrides', () => {
 
         expect(ok).toBe(false);
         expect(zonesDatabase.getZone('@MISTS@deadbeef')).toBeNull();
-        expect(zonesDatabase.getPvpType('@MISTS@deadbeef')).toBe('safe');
+        expect(zonesDatabase.getPvpType('@MISTS@deadbeef')).toBe('unknown');
     });
 
     // @verified 2026-04-29: synthetic. Independence between override map and base zones map.

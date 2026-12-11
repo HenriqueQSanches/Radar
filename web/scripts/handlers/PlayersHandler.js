@@ -2,6 +2,10 @@ import {CATEGORIES} from "../constants/LoggerConstants.js";
 import zonesDatabase from "../data/ZonesDatabase.js";
 import settingsSync from "../utils/SettingsSync.js";
 
+// Memory guard only. The "max players" setting limits what is listed, never what is
+// tracked: a PK arriving after the list filled up used to be dropped without an alert.
+const TRACKING_CAP = 1000;
+
 class Player {
     constructor(posX, posY, id, nickname, guildName1, faction, allianceName, equipments, spells) {
         this.posX = posX;
@@ -93,6 +97,43 @@ export class PlayersHandler {
         this._soundBuffer = null;
         this._soundBufferLoading = null;
         this._setupAudioUnlock();
+        this._warnIfSoundBlocked();
+    }
+
+    // Browsers keep audio suspended until the page gets a click or key press, and that
+    // resets on every reload. Say so on screen instead of failing on the first PK.
+    _warnIfSoundBlocked() {
+        if (typeof document === 'undefined') return;
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC || !document.getElementById('drawCanvas')) return;
+        this._audioCtx = this._audioCtx || new AC();
+        this._loadSound(this._audioCtx);
+        setTimeout(() => {
+            const ctx = this._audioCtx;
+            if (ctx.state === 'running' || !settingsSync.getBool('settingSound')) return;
+            const warning = document.createElement('button');
+            warning.id = 'soundBlockedWarning';
+            warning.type = 'button';
+            warning.className = 'btn btn-error';
+            warning.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999';
+            warning.textContent = 'Som do alerta bloqueado pelo navegador. Clique aqui para ativar.';
+            ctx.addEventListener('statechange', () => {
+                if (ctx.state === 'running') warning.remove();
+            });
+            document.body.appendChild(warning);
+        }, 1000);
+    }
+
+    _loadSound(ctx) {
+        if (this._soundBuffer || this._soundBufferLoading) return;
+        this._soundBufferLoading = fetch('/sounds/player.mp3')
+            .then(r => r.arrayBuffer())
+            .then(b => ctx.decodeAudioData(b))
+            .then(buf => { this._soundBuffer = buf; })
+            .catch(err => {
+                this._soundBufferLoading = null;
+                window.logger?.debug(CATEGORIES.PLAYERS, 'audio_decode_error', {error: err?.message});
+            });
     }
 
     _setupAudioUnlock() {
@@ -137,19 +178,13 @@ export class PlayersHandler {
 
         this._audioCtx = this._audioCtx || new AC();
         const ctx = this._audioCtx;
-        if (ctx.state === 'suspended') ctx.resume();
-
         if (!this._soundBuffer) {
-            if (!this._soundBufferLoading) {
-                this._soundBufferLoading = fetch('/sounds/player.mp3')
-                    .then(r => r.arrayBuffer())
-                    .then(b => ctx.decodeAudioData(b))
-                    .then(buf => { this._soundBuffer = buf; })
-                    .catch(err => {
-                        this._soundBufferLoading = null;
-                        window.logger?.debug(CATEGORIES.PLAYERS, 'audio_decode_error', {error: err?.message});
-                    });
-            }
+            this._loadSound(ctx);
+            return false;
+        }
+        // A suspended context accepts start() and plays nothing: let the caller fall back.
+        if (ctx.state !== 'running') {
+            ctx.resume();
             return false;
         }
 
@@ -163,7 +198,7 @@ export class PlayersHandler {
     }
 
     _emitThreatAlert(player) {
-        if (!player || !window.currentMapId) return;
+        if (!player) return;
 
         const pvpType = zonesDatabase.getPvpType(window.currentMapId);
         if (!this.isPlayerThreat(player.faction, pvpType, player.guildName)) return;
@@ -193,7 +228,12 @@ export class PlayersHandler {
     }
 
     handleThreatMovement(id) {
-        this._emitThreatAlert(this.playersList.find(p => p.id === id));
+        const player = this.playersList.find(p => p.id === id);
+        if (!player) return;
+        // Movement proves the player is still around; without this the stale cleanup
+        // forgot people in plain sight, and a later PK flag had nobody to match.
+        player.touch();
+        this._emitThreatAlert(player);
     }
 
     triggerScreenFlash() {
@@ -266,10 +306,15 @@ export class PlayersHandler {
         const spells = Parameters[43] || null;
 
         const existingPlayer = this.playersList.find(player => player.id === id);
-        const parsedMaxPlayers = settingsSync.getNumber('settingMaxPlayersDisplay', 50);
-        const maxPlayers = Math.min(100, parsedMaxPlayers);
-
-        if (!existingPlayer && this.playersList.length < maxPlayers) {
+        if (existingPlayer) {
+            existingPlayer.nickname = nickname;
+            existingPlayer.guildName = guildName;
+            existingPlayer.allianceName = allianceName;
+            if (equipments) existingPlayer.equipments = equipments;
+            if (spells) existingPlayer.spells = spells;
+            this._setFaction(existingPlayer, faction);
+            existingPlayer.touch();
+        } else if (this.playersList.length < TRACKING_CAP) {
             const player = new Player(0, 0, id, nickname, guildName, faction, allianceName, equipments, spells);
             this.playersList.push(player);
         }
@@ -289,7 +334,7 @@ export class PlayersHandler {
             playersCount: this.playersList.length
         });
 
-        if (isThreat && mapId) {
+        if (isThreat) {
             this._emitThreatAlert(this.playersList.find(p => p.id === id));
         }
 
@@ -375,12 +420,25 @@ export class PlayersHandler {
         this.alertedThreatIds.clear();
     }
 
+    _setFaction(player, faction) {
+        // Dropping the flag re-arms the alert for the next time they turn hostile.
+        if (faction !== 255) this.alertedThreatIds.delete(player.id);
+        player.faction = faction;
+    }
+
     updatePlayerFaction(id, newFaction) {
-        const player = this.playersList.find(p => p.id === id);
-        if (!player) return;
+        let player = this.playersList.find(p => p.id === id);
+        if (!player) {
+            // Someone we lost track of just turned hostile: alert without a name rather
+            // than stay silent. Our own flag change also arrives here, so skip that one.
+            if (newFaction !== 255 || id === window.localPlayerId) return;
+            if (!settingsSync.getBool('settingShowPlayers')) return;
+            player = new Player(0, 0, id, null, null, 0, null, null, null);
+            this.playersList.push(player);
+        }
 
         const wasHostile = player.isHostile();
-        player.faction = newFaction;
+        this._setFaction(player, newFaction);
         player.touch();
 
         // Trigger alert if player BECAME hostile
@@ -460,7 +518,7 @@ export class PlayersHandler {
 
         const pvpType = zonesDatabase.getPvpType(window.currentMapId);
 
-        return this.playersList.filter(player => {
+        const visible = this.playersList.filter(player => {
             // In blackzone, ALL players are threats - use showDangerous setting
             if (pvpType === 'black') {
                 return showDangerous;
@@ -471,6 +529,13 @@ export class PlayersHandler {
             if (player.isFactionPlayer()) return showFaction;
             return showDangerous;
         });
+
+        const maxPlayers = Math.min(100, settingsSync.getNumber('settingMaxPlayersDisplay', 50));
+        if (visible.length <= maxPlayers) return visible;
+        // Over the limit, hostiles keep their place in the list.
+        return visible
+            .sort((a, b) => Number(b.isHostile()) - Number(a.isHostile()))
+            .slice(0, maxPlayers);
     }
 
     getPlayersByType() {

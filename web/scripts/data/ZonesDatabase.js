@@ -117,7 +117,9 @@ export class ZonesDatabase {
   }
 
   getPvpType(zoneId) {
-    return this.getZone(zoneId)?.pvpType || "safe";
+    // "unknown", never "safe": dungeon instances and a radar opened mid-map have no entry
+    // here, and calling them safe silenced every alert inside them.
+    return this.getZone(zoneId)?.pvpType || "unknown";
   }
 
   isBlackZone(zoneId) {
