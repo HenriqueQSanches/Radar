@@ -98,6 +98,31 @@ export class PlayersHandler {
         this._soundBufferLoading = null;
         this._setupAudioUnlock();
         this._warnIfSoundBlocked();
+        this._warnIfMapUnknown();
+    }
+
+    // Opened mid-map, the radar has no zone until the next map change. Alerting anyway
+    // fires on every flagged player inside a city, so stay quiet and say it on screen.
+    _currentPvpType() {
+        return window.currentMapId ? zonesDatabase.getPvpType(window.currentMapId) : 'safe';
+    }
+
+    _warnIfMapUnknown() {
+        if (typeof document === 'undefined' || !document.getElementById('drawCanvas')) return;
+        setTimeout(() => {
+            if (window.currentMapId) return;
+            const warning = document.createElement('div');
+            warning.id = 'mapUnknownWarning';
+            warning.style.cssText = 'position:fixed;top:72px;left:50%;transform:translateX(-50%);z-index:9998;'
+                + 'background:#b91c1c;color:#fff;padding:10px 16px;border-radius:8px;font-weight:600';
+            warning.textContent = 'Alerta de PK desligado: mapa desconhecido. Troque de mapa uma vez no jogo para ligar.';
+            document.body.appendChild(warning);
+            const timer = setInterval(() => {
+                if (!window.currentMapId) return;
+                clearInterval(timer);
+                warning.remove();
+            }, 500);
+        }, 1000);
     }
 
     // Browsers keep audio suspended until the page gets a click or key press, and that
@@ -200,7 +225,7 @@ export class PlayersHandler {
     _emitThreatAlert(player) {
         if (!player) return;
 
-        const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+        const pvpType = this._currentPvpType();
         if (!this.isPlayerThreat(player.faction, pvpType, player.guildName)) return;
 
         if (this.alertedThreatIds.has(player.id)) return;
@@ -319,8 +344,7 @@ export class PlayersHandler {
             this.playersList.push(player);
         }
 
-        const mapId = window.currentMapId;
-        const pvpType = zonesDatabase.getPvpType(mapId);
+        const pvpType = this._currentPvpType();
         const isThreat = this.isPlayerThreat(faction, pvpType, guildName);
 
         window.logger?.info(CATEGORIES.PLAYERS, 'PlayerDetected', {
@@ -448,7 +472,7 @@ export class PlayersHandler {
     }
 
     triggerHostileAlert(player) {
-        const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+        const pvpType = this._currentPvpType();
         if (!this.isPlayerThreat(player.faction, pvpType, player.guildName)) return;
 
         this._emitThreatAlert(player);
@@ -516,7 +540,7 @@ export class PlayersHandler {
         const showFaction = settingsSync.getBool('settingFactionPlayers', true);
         const showDangerous = settingsSync.getBool('settingDangerousPlayers', true);
 
-        const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+        const pvpType = this._currentPvpType();
 
         const visible = this.playersList.filter(player => {
             // In blackzone, ALL players are threats - use showDangerous setting
@@ -540,7 +564,7 @@ export class PlayersHandler {
 
     getPlayersByType() {
         const filtered = this.getFilteredPlayers();
-        const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+        const pvpType = this._currentPvpType();
 
         // In blackzone, ALL players are threats
         if (pvpType === 'black') {
@@ -559,7 +583,7 @@ export class PlayersHandler {
     }
 
     getThreatPlayers() {
-        const pvpType = zonesDatabase.getPvpType(window.currentMapId);
+        const pvpType = this._currentPvpType();
         return this.playersList.filter(p => this.isPlayerThreat(p.faction, pvpType, p.guildName));
     }
 }

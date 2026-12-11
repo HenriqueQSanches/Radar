@@ -225,14 +225,15 @@ describe('PlayersHandler', () => {
             expect(playSpy).toHaveBeenCalled();
         });
 
-        test('synthetic: hostile alerts even before the map is known', () => {
+        test('synthetic: no alert while the map is unknown (radar opened inside a city)', () => {
             zonesDatabase.getPvpType.mockReturnValue('unknown');
             window.currentMapId = undefined;
             const playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
 
             handler.handleNewPlayerEvent(1, {1: 'Hostile', 53: 255});
 
-            expect(playSpy).toHaveBeenCalledTimes(1);
+            expect(playSpy).not.toHaveBeenCalled();
+            expect(handler.getThreatPlayers()).toEqual([]);
         });
 
         // @verified 2026-04-18: when both settingFlash and settingSound are false, no DOM flash element is created and no audio fires.
