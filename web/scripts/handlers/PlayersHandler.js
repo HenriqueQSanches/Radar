@@ -246,7 +246,7 @@ export class PlayersHandler {
         const who = player.guildName ? `${player.nickname} [${player.guildName}]` : player.nickname;
         const severe = pvpType === 'black';
         window.toast.show(
-            `${severe ? '☠️' : '⚠️'} Jogador hostil detectado: ${who || 'desconhecido'}`,
+            `${severe ? '☠️' : '⚠️'} ${player.isFactionPlayer() && !severe ? 'Facção inimiga' : 'Jogador hostil detectado'}: ${who || 'desconhecido'}`,
             severe ? 'error' : 'warning',
             severe ? 6000 : 4000
         );
@@ -292,7 +292,11 @@ export class PlayersHandler {
         // and only, signal for red (and yellow) — being a different guild/faction is
         // completely normal there and never means danger by itself.
         if (pvpType === 'black') return true;
-        return faction === 255;
+        if (faction === 255) return true;
+        // Faction warfare: while we carry a city flag, players flagged for another city
+        // can attack us. Unflagged, they cannot, so they stay silent.
+        const mine = window.localPlayerFaction;
+        return mine >= 1 && mine <= 6 && faction >= 1 && faction <= 6 && faction !== mine;
     }
 
     updateItems(id, Parameters) {
@@ -446,27 +450,36 @@ export class PlayersHandler {
 
     _setFaction(player, faction) {
         // Dropping the flag re-arms the alert for the next time they turn hostile.
-        if (faction !== 255) this.alertedThreatIds.delete(player.id);
+        if (faction !== player.faction) this.alertedThreatIds.delete(player.id);
         player.faction = faction;
     }
 
     updatePlayerFaction(id, newFaction) {
+        if (id === window.localPlayerId) {
+            // Our own flag changed: who counts as an enemy changed with it, so re-arm
+            // and re-check everyone already around us.
+            window.localPlayerFaction = newFaction >= 1 && newFaction <= 6 ? newFaction : 0;
+            this.alertedThreatIds.clear();
+            for (const p of this.playersList) this._emitThreatAlert(p);
+            return;
+        }
         let player = this.playersList.find(p => p.id === id);
         if (!player) {
             // Someone we lost track of just turned hostile: alert without a name rather
             // than stay silent. Our own flag change also arrives here, so skip that one.
-            if (newFaction !== 255 || id === window.localPlayerId) return;
+            if (newFaction !== 255) return;
             if (!settingsSync.getBool('settingShowPlayers')) return;
             player = new Player(0, 0, id, null, null, 0, null, null, null);
             this.playersList.push(player);
         }
 
-        const wasHostile = player.isHostile();
+        const pvpTypeNow = this._currentPvpType();
+        const wasHostile = this.isPlayerThreat(player.faction, pvpTypeNow, player.guildName);
         this._setFaction(player, newFaction);
         player.touch();
 
         // Trigger alert if player BECAME hostile
-        if (!wasHostile && player.isHostile()) {
+        if (!wasHostile && this.isPlayerThreat(player.faction, pvpTypeNow, player.guildName)) {
             this.triggerHostileAlert(player);
         }
     }

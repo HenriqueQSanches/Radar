@@ -116,6 +116,30 @@ function resolveMistOriginId(previousMapId) {
         : null;
 }
 
+// Survives a page reload: without it the radar would not know our faction until the
+// next map change.
+function persistLocalPlayer() {
+    try {
+        sessionStorage.setItem('localPlayer', JSON.stringify({
+            id: window.localPlayerId, faction: window.localPlayerFaction, guild: window.localPlayerGuild
+        }));
+    } catch {
+        // ignore
+    }
+}
+
+export function restoreLocalPlayerFromSession() {
+    try {
+        const saved = JSON.parse(sessionStorage.getItem('localPlayer') || 'null');
+        if (!saved) return;
+        window.localPlayerId = saved.id;
+        window.localPlayerFaction = saved.faction;
+        if (saved.guild) window.localPlayerGuild = saved.guild;
+    } catch {
+        // ignore
+    }
+}
+
 function consumePendingMistChoice() {
     if (!pendingMistChoice) return null;
     const age = Date.now() - pendingMistChoice.ts;
@@ -243,6 +267,10 @@ function handleJoinResponse(Parameters, clearHandlersCallback) {
         window.localPlayerGuild = Parameters[58];
     }
     window.localPlayerId = Parameters[0];
+    // [49] is our own faction flag (0 = none, 1-6 = city faction). Confirmed on 268 joins
+    // from live captures: it matches every ChangeFlaggingFinished we got for our own id.
+    window.localPlayerFaction = Number.isInteger(Parameters[49]) ? Parameters[49] : 0;
+    persistLocalPlayer();
     if (typeof Parameters[2] === 'string') {
         window.localPlayerNickname = Parameters[2];
     }
@@ -549,6 +577,7 @@ export function onEvent(Parameters) {
 
         case EventCodes.ChangeFlaggingFinished:
             playersHandler.updatePlayerFaction(Parameters[0], Parameters[1]);
+            if (Parameters[0] === window.localPlayerId) persistLocalPlayer();
             break;
 
         // upstream 590 = UpdateEnemyWarBannerActive; local dispatch labels it "key_sync", semantics diverge.

@@ -376,6 +376,59 @@ describe('PlayersHandler', () => {
         });
     });
 
+    // Faction warfare: own faction comes from JoinFinished [49] and our own event 364.
+    describe('enemy faction alerts', () => {
+        let playSpy;
+        beforeEach(() => {
+            zonesDatabase.getPvpType.mockReturnValue('red');
+            window.localPlayerId = 7;
+            window.localPlayerFaction = 5;
+            playSpy = vi.spyOn(handler, 'playThreatSound').mockImplementation(() => {});
+        });
+        afterEach(() => {
+            window.localPlayerId = undefined;
+            window.localPlayerFaction = undefined;
+        });
+
+        test('flagged: another faction alerts, same faction and unflagged do not', () => {
+            handler.handleNewPlayerEvent(1, {1: 'Same', 53: 5});
+            handler.handleNewPlayerEvent(2, {1: 'None', 53: 0});
+            expect(playSpy).not.toHaveBeenCalled();
+            handler.handleNewPlayerEvent(3, {1: 'Enemy', 53: 2});
+            expect(playSpy).toHaveBeenCalledTimes(1);
+        });
+
+        test('unflagged: faction players do not alert, PK still does', () => {
+            window.localPlayerFaction = 0;
+            handler.handleNewPlayerEvent(3, {1: 'Enemy', 53: 2});
+            expect(playSpy).not.toHaveBeenCalled();
+            handler.handleNewPlayerEvent(4, {1: 'PK', 53: 255});
+            expect(playSpy).toHaveBeenCalledTimes(1);
+        });
+
+        test('enemy faction in a safe zone does not alert', () => {
+            zonesDatabase.getPvpType.mockReturnValue('safe');
+            handler.handleNewPlayerEvent(3, {1: 'Enemy', 53: 2});
+            expect(playSpy).not.toHaveBeenCalled();
+        });
+
+        test('flagging up alerts for enemies already around, unflagging silences them', () => {
+            window.localPlayerFaction = 0;
+            handler.handleNewPlayerEvent(3, {1: 'Enemy', 53: 2});
+            handler.updatePlayerFaction(7, 5);
+            expect(playSpy).toHaveBeenCalledTimes(1);
+            expect(handler.getSize()).toBe(1);
+            handler.updatePlayerFaction(7, 0);
+            expect(handler.getThreatPlayers()).toEqual([]);
+        });
+
+        test('a known player flagging for another faction alerts', () => {
+            handler.handleNewPlayerEvent(3, {1: 'Other', 53: 0});
+            handler.updatePlayerFaction(3, 2);
+            expect(playSpy).toHaveBeenCalledTimes(1);
+        });
+    });
+
     // ---------------------------------------------------------------------------
     // handleMountedPlayerEvent (event 210)
     // ---------------------------------------------------------------------------

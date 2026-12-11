@@ -231,6 +231,7 @@ export async function initRadar() {
 
         EventRouter.restoreMistOverrideFromSession();
         EventRouter.restoreMapFromSession();
+        EventRouter.restoreLocalPlayerFromSession();
 
         WebSocketManager.setMessageCallback((data) => {
             eventQueue.queueRawMessage(data);
